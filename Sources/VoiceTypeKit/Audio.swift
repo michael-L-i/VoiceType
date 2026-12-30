@@ -42,4 +42,26 @@ public struct PCMBuffer: Sendable, Equatable {
         for s in samples { sum += s * s }
         return (sum / Float(samples.count)).squareRoot()
     }
+
+    /// Whether this is worth transcribing, rather than an accidental tap or an
+    /// empty room.
+    ///
+    /// Judged on the loudest 300 ms as well as the average: averaging alone
+    /// throws away a quiet phrase surrounded by thinking pauses.
+    public var mayContainSpeech: Bool {
+        guard duration >= 0.25 else { return false }
+        if rms > 0.002 { return true }
+
+        let window = Int(sampleRate * 0.3)
+        guard window > 0, samples.count >= window else { return false }
+        let threshold: Float = 0.004
+        // Half-window hops, plus one window flush with the end.
+        let starts = Array(stride(from: 0, to: samples.count - window, by: max(1, window / 2)))
+            + [samples.count - window]
+        return starts.contains { start in
+            var sum: Float = 0
+            for s in samples[start..<(start + window)] { sum += s * s }
+            return (sum / Float(window)).squareRoot() > threshold
+        }
+    }
 }

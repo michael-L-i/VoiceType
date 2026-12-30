@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreAudio
 import CoreMedia
+import IOKit
 import VoiceTypeKit
 
 /// Captures microphone audio while push-to-talk is held, then hands back a
@@ -18,6 +19,9 @@ import VoiceTypeKit
 /// That gets us most of the way, but not all of it, because a Bluetooth headset
 /// is not one stable device:
 ///
+/// - **It is avoided when possible.** `MicrophoneSelection` records from the
+///   Mac's own mic when the default input is a Bluetooth headset. The rest of
+///   this list is for when the headset is the only mic that can hear the user.
 /// - **It takes its time.** Opening the mic on AirPods makes macOS renegotiate
 ///   the link from the music profile to the call profile; the first sample
 ///   buffer can be a second or two behind `startRunning()`. So the session is
@@ -243,7 +247,7 @@ final class AudioCaptureService: NSObject, AVCaptureAudioDataOutputSampleBufferD
             })
     }
 
-    /// Follow the *default input*, which is the device we actually resolve at
+    /// Follow the *default input*, which decides the device we resolve at
     /// `start()`. Connecting AirPods flips it a moment after the device itself
     /// appears, so the connect notification alone would prewarm the wrong mic.
     private func observeDefaultInput() {
@@ -356,19 +360,22 @@ final class AudioCaptureService: NSObject, AVCaptureAudioDataOutputSampleBufferD
 
     enum SetupError: Error { case noInputAvailable }
 
-    /// Point the session at the current default input. Re-resolved on every
-    /// start so we follow the device the user expects; once capturing, the
-    /// session keeps its device regardless of later default-input changes.
+    /// Point the session at the mic this dictation should use. Re-resolved on
+    /// every start so we follow the device the user expects; once capturing,
+    /// the session keeps its device regardless of later default-input changes.
     ///
     /// - Parameter force: rebuild even if the resolved device looks like the one
     ///   already installed. A Bluetooth headset changing profile is re-created
     ///   underneath the same unique ID, so after a stall "same ID" says nothing
     ///   about whether the input we hold is still alive.
     ///
+    /// - Parameter systemDefault: skip `MicrophoneSelection` and take the system
+    ///   default as is, for when the mic it chose turned out not to work.
+    ///
     /// Must be called on `sessionQueue`.
-    private func configureInput(force: Bool = false) throws {
+    private func configureInput(force: Bool = false, systemDefault: Bool = false) throws {
         let current = session.inputs.compactMap { $0 as? AVCaptureDeviceInput }
-        guard let device = AVCaptureDevice.default(for: .audio) else {
+        guard let device = systemDefault ? AVCaptureDevice.default(for: .audio) : Self.preferredDevice() else {
             throw SetupError.noInputAvailable
         }
         if !force, current.count == 1, current[0].device.uniqueID == device.uniqueID { return }
@@ -381,7 +388,50 @@ final class AudioCaptureService: NSObject, AVCaptureAudioDataOutputSampleBufferD
         guard session.canAddInput(input) else { throw SetupError.noInputAvailable }
         session.addInput(input)
         lock.withLock { configuredDeviceUID = device.uniqueID }
-        Log.audio.info("capture input configured\(force ? " (rebuilt)" : "", privacy: .public)")
+        // Transport only: device names often contain the owner's name.
+        Log.audio.info("""
+        capture input configured: \(String(describing: Self.transport(of: device)), privacy: .public)\
+        \(force ? " (rebuilt)" : "", privacy: .public)
+        """)
+    }
+
+    // MARK: - Device choice
+
+    private static func preferredDevice() -> AVCaptureDevice? {
+        guard let systemDefault = AVCaptureDevice.default(for: .audio) else { return nil }
+        // The common case needs no device enumeration.
+        guard transport(of: systemDefault) == .bluetooth else { return systemDefault }
+
+        let devices = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone], mediaType: .audio, position: .unspecified).devices
+        let choice = MicrophoneSelection.preferred(
+            systemDefault: describe(systemDefault),
+            available: devices.map(describe),
+            lidClosed: isLidClosed())
+        return devices.first { $0.uniqueID == choice?.id } ?? systemDefault
+    }
+
+    private static func describe(_ device: AVCaptureDevice) -> MicrophoneSelection.Device {
+        .init(id: device.uniqueID, transport: transport(of: device))
+    }
+
+    private static func transport(of device: AVCaptureDevice) -> MicrophoneSelection.Device.Transport {
+        switch UInt32(bitPattern: device.transportType) {
+        case kAudioDeviceTransportTypeBuiltIn: return .builtIn
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return .bluetooth
+        default: return .other
+        }
+    }
+
+    /// MacBooks cut the built-in mic off when the lid is closed. Desktops don't
+    /// report a lid at all, which reads as open.
+    private static func isLidClosed() -> Bool {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        let state = IORegistryEntryCreateCFProperty(
+            root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)
+        return state?.takeRetainedValue() as? Bool ?? false
     }
 
     /// Stop capture and return the accumulated mono 16 kHz buffer.
@@ -542,6 +592,8 @@ final class AudioCaptureService: NSObject, AVCaptureAudioDataOutputSampleBufferD
     /// is quick and usually enough for a headset that changed profile. Later
     /// attempts stop and restart the session outright — slower, and it re-opens
     /// the hardware from scratch, which is what a genuinely wedged device needs.
+    /// They also fall back to the system default input, in case the mic we
+    /// preferred over it is the thing that isn't working.
     private func rebuildInput(attempt: Int) {
         let id = lock.withLock { generation }
         sessionQueue.async { [weak self] in
@@ -551,7 +603,7 @@ final class AudioCaptureService: NSObject, AVCaptureAudioDataOutputSampleBufferD
 
             do {
                 if attempt > 1, self.session.isRunning { self.session.stopRunning() }
-                try self.configureInput(force: true)
+                try self.configureInput(force: true, systemDefault: attempt > 1)
                 if !self.session.isRunning { self.session.startRunning() }
                 // Same reasoning as `start()`: the rebuild's own duration must
                 // not be charged against the grace it is being judged on, or a
