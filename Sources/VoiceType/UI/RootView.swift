@@ -2,10 +2,8 @@ import SwiftUI
 import VoiceTypeKit
 
 /// The main window's chrome: a sidebar of destinations on the left, the selected
-/// page on the right. Home is the live surface; Insights and Scratchpad are
-/// placeholders for now; Setup is the guided permissions flow. Settings isn't a
-/// page — it opens the existing preferences window (⌘,) so the working 5-tab
-/// settings stay intact.
+/// page on the right. Home is the live surface; Setup is the guided permissions
+/// flow; Settings is a page here too, which ⌘, switches to.
 struct RootView: View {
     @Bindable var coordinator: DictationCoordinator
     @State private var selection: SidebarItem = .home
@@ -30,6 +28,12 @@ struct RootView: View {
                 coordinator.wantsOnboarding = false
             }
         }
+        .onChange(of: coordinator.wantsSettings) { _, want in
+            if want {
+                selection = .settings
+                coordinator.wantsSettings = false
+            }
+        }
     }
 
     // MARK: Sidebar
@@ -50,8 +54,7 @@ struct RootView: View {
 
             Spacer()
 
-            // Bottom group: Setup sits just above Settings, both real in-window
-            // pages now. (⌘, still opens the standalone preferences window too.)
+            // Bottom group: Setup sits just above Settings.
             // When Sparkle has an update pending, a row appears on top of them —
             // the way back to the update dialog after dismissing it.
             VStack(spacing: 2) {
@@ -162,8 +165,7 @@ struct RootView: View {
     }
 }
 
-/// The selectable destinations in the sidebar. (Settings is intentionally not
-/// here — it opens the standalone preferences window.)
+/// The selectable destinations in the sidebar.
 enum SidebarItem: String, CaseIterable, Identifiable {
     case home, transcripts, transcribe, models, dictionary, setup, settings
 

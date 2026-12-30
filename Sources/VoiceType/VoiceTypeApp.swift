@@ -5,22 +5,25 @@ import VoiceTypeKit
 /// App entry point. VoiceType is a regular Dock app: it opens a main window (the
 /// Home dashboard) you can see and quit like any other app. Closing the window
 /// leaves it running in the background — dictation still works on the hotkey, and
-/// clicking the Dock icon brings the window back. The Settings scene is summoned
-/// on demand (⌘,); onboarding is presented via AppKit on first run.
+/// clicking the Dock icon brings the window back. Settings and Setup are pages in
+/// that window; there is no separate preferences window.
 @main
 struct VoiceTypeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        // Preferences. macOS gives this the standard ⌘, and window chrome. The
-        // main Home window is managed by the AppDelegate via AppKit so we keep
-        // precise control over launch, close-to-hide, and Dock reopen.
-        Settings {
-            // The ⌘, window needs an explicit size; the in-window Settings page
-            // (SettingsView used in RootView) fills its detail area instead.
-            SettingsView(coordinator: appDelegate.coordinator)
-                .frame(width: 520, height: 460)
-        }
+        // The main window is managed by the AppDelegate via AppKit so we keep
+        // precise control over launch, close-to-hide, and Dock reopen. SwiftUI
+        // still requires a scene, so this is one that never puts anything on
+        // screen. Don't use `Settings` here: as the only scene, SwiftUI opens
+        // it as a second window at launch.
+        MenuBarExtra("VoiceType", isInserted: .constant(false)) { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button(L("Settings") + "…") { appDelegate.coordinator.openSettings() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
@@ -94,8 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             coordinator.updateAvailable = available
         }
 
-        // Open Settings (⌘,) on request from the AppKit-hosted Home window.
-        coordinator.onOpenSettings = { Self.openSettingsScene() }
+        // ⌘, shows the main window, which switches itself to the Settings page.
+        coordinator.onShowMainWindow = { [weak self] in self?.showMainWindow() }
 
         // Setup is now a tab inside the Home window (RootView switches to it when
         // `wantsOnboarding` flips); just make sure the window is up and focused.
@@ -130,6 +133,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
+    /// Closing the window only hides it; dictation keeps running.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     // MARK: - Main window
 
     /// Create (or re-focus) the Home window hosting the SwiftUI dashboard. The
@@ -158,12 +164,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-    }
-
-    /// Open the SwiftUI `Settings` scene. `\.openSettings` isn't available from an
-    /// AppKit-hosted view, so we send the standard responder action instead.
-    private static func openSettingsScene() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 }

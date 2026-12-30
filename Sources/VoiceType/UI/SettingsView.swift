@@ -2,9 +2,8 @@ import SwiftUI
 import AppKit
 import VoiceTypeKit
 
-/// VoiceType's settings. Shown both as the **Settings** sidebar page (in the Home
-/// window) and as the standard ⌘, preferences window (the `Settings` scene sizes
-/// it). One scrolling page — General and Cleanup sections together, not separate
+/// VoiceType's settings: the **Settings** page of the main window, also reached
+/// with ⌘,. One scrolling page — General and Cleanup sections together, not separate
 /// tabs. Everything binds straight to `coordinator.settings` (mutations
 /// auto-persist via the coordinator's `didSet`). Everything runs on your Mac.
 /// Word replacements live on the dedicated Dictionary page, not here.
