@@ -56,11 +56,16 @@ final class DictationCoordinator {
     /// the way back in after dismissing it.
     var updateAvailable = false
 
-    /// Installed by the AppDelegate to open the Settings scene. The home window is
-    /// hosted via AppKit, where SwiftUI's `\.openSettings` environment action
-    /// isn't wired up, so we route the request through the app layer instead.
-    var onOpenSettings: (@MainActor () -> Void)?
-    func openSettings() { onOpenSettings?() }
+    /// Set by ⌘, to route the main window to its Settings page. Consumed by
+    /// `RootView`, like `wantsOnboarding`.
+    var wantsSettings = false
+
+    /// Installed by the AppDelegate to bring the main window forward.
+    var onShowMainWindow: (@MainActor () -> Void)?
+    func openSettings() {
+        wantsSettings = true
+        onShowMainWindow?()
+    }
 
     var settings: AppSettings {
         didSet { applySettingsChange(from: oldValue) }
@@ -447,7 +452,7 @@ final class DictationCoordinator {
             self.inputLevel = 0
 
             // Ignore accidental taps with essentially no speech.
-            guard audio.duration >= 0.25, audio.rms > 0.002 else {
+            guard audio.mayContainSpeech else {
                 Log.pipeline.info("""
                 dictation dropped below the speech gate: \
                 duration=\(String(format: "%.2fs", audio.duration), privacy: .public) \
@@ -834,7 +839,7 @@ final class DictationCoordinator {
             self.activeTestKind = nil
             self.inputLevel = 0
 
-            guard audio.duration >= 0.25, audio.rms > 0.002 else {
+            guard audio.mayContainSpeech else {
                 self.testStates[kind] = .failed(L("Didn't catch any speech. Try again."))
                 return
             }
